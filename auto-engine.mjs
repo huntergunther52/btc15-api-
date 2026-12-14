@@ -1,6 +1,6 @@
 // Offline implementation. No activation or deployment is performed by this package.
-export const NEAR_TARGET_RULES=Object.freeze({distanceDollars:20,minSeconds:15,maxSeconds:120,tradeDollars:5,maxHoldMs:null,holdToSettlement:true,strategyId:'near-target-20',strategyLabel:'BTC within $20 · final 2 min · hold to settlement'});
-export const RULES = Object.freeze({minScore:.90,minSeconds:15,maxSeconds:480,maxSecondsExclusive:false,maxTradeDollars:5,maxHoldMs:90000,strategyId:'late90',strategyLabel:'≥90% · final 8 min',nearTarget:NEAR_TARGET_RULES});
+export const NEAR_TARGET_RULES=Object.freeze({distanceDollars:20,minSeconds:15,maxSeconds:120,tradeDollars:10,maxHoldMs:null,holdToSettlement:true,strategyId:'near-target-20',strategyLabel:'BTC within $20 · final 2 min · hold to settlement'});
+export const RULES = Object.freeze({minScore:.90,minSeconds:15,maxSeconds:480,maxSecondsExclusive:false,maxTradeDollars:10,maxHoldMs:90000,strategyId:'late90',strategyLabel:'≥90% · final 8 min',nearTarget:NEAR_TARGET_RULES});
 const KEY='autoTrading:v1';
 const finite=x=>x!==null&&x!==undefined&&x!==''&&Number.isFinite(Number(x));
 const num=x=>{if(!finite(x))throw Error('Missing numeric exchange field');return Number(x)};
