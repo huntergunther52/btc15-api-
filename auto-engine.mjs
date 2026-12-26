@@ -2,6 +2,7 @@
 export const NEAR_TARGET_RULES=Object.freeze({distanceDollars:20,minSeconds:15,maxSeconds:120,tradeDollars:10,maxHoldMs:null,holdToSettlement:true,strategyId:'near-target-20',strategyLabel:'BTC within $20 · final 2 min · hold to settlement'});
 export const RULES = Object.freeze({minScore:.90,minSeconds:15,maxSeconds:480,maxSecondsExclusive:false,maxTradeDollars:10,maxHoldMs:90000,strategyId:'late90',strategyLabel:'≥90% · final 8 min',nearTarget:NEAR_TARGET_RULES});
 export const ORIGINAL_SCALP_RULES=Object.freeze({strategyId:'original-scalp',strategyLabel:'Original confirmed scalp',maxTradeDollars:15,maxHoldMs:90000,nearTarget:null});
+export function qualifiesOriginalScalp(sc,seconds){return ['YES','NO'].includes(sc?.side)&&sc.confirmation?.passed===true&&finite(seconds)&&seconds>0&&finite(sc.entry)&&sc.entry>0&&sc.entry<1&&finite(sc.targetPrice)&&sc.targetPrice>sc.entry&&sc.targetPrice<=1&&finite(sc.stopPrice)&&sc.stopPrice>=0&&sc.stopPrice<sc.entry}
 const KEY='autoTrading:v1';
 const finite=x=>x!==null&&x!==undefined&&x!==''&&Number.isFinite(Number(x));
 const num=x=>{if(!finite(x))throw Error('Missing numeric exchange field');return Number(x)};
