@@ -5,6 +5,7 @@
   "workers_dev": true,
   "observability": {"enabled": true},
   "keep_vars": true,
+  "vars": {"AUTO_TRADING_AUTO_FUND": "true"},
   "durable_objects": {"bindings": [{"name": "PRICE_HISTORY", "class_name": "PriceHistory"}]},
   "migrations": [{"tag": "v1", "new_sqlite_classes": ["PriceHistory"]}]
 }
