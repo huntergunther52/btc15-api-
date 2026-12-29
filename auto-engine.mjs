@@ -62,15 +62,25 @@ export class AutoEngine{
   if(ask>selected.entry+1e-9||ask<=0||ask>=1)return await report('PRICE_MOVED','Current ask exceeds signal entry or is not executable',{currentAsk:ask,entryLimit:selected.entry});
   if(selected.confirmation){const c=selected.confirmation,age=this.clock()-c.quoteCheckedAt;if(!c.passed||c.ticker!==fresh.ticker||c.side!==selected.side||!Number.isFinite(age)||age<0||age>10000)return await report('CONFIRMATION_EXPIRED','Kalshi and RSI confirmation is missing, mismatched or older than 10 sec');if(!Number.isFinite(bid)||ask-bid<0||ask-bid>.02+1e-9||bid<c.bid-.005-1e-9||ask<c.ask-.005-1e-9)return await report('QUOTE_CHANGED','Kalshi quotes no longer support the confirmed entry',{currentAsk:ask,currentBid:bid})}
  }
- const exchangeIndex=Number.isInteger(fresh.exchange_index)&&fresh.exchange_index>=0?fresh.exchange_index:null;
- const configuredIndex=this.broker.env?.AUTO_TRADING_ENTRY_EXCHANGE_INDEX;
- if(configuredIndex!=null&&configuredIndex!==''){
-  const requiredExchangeIndex=Number(configuredIndex);
-  if(!/^\d+$/.test(String(configuredIndex))||!Number.isSafeInteger(requiredExchangeIndex))return await report('ROUTING_CONFIG_INVALID','Entry exchange index must be a nonnegative integer');
-  if(exchangeIndex!==requiredExchangeIndex)return await report('EXCHANGE_INDEX_BLOCKED',exchangeIndex===null?'Market exchange index is unavailable':'Market is on a different exchange index',{exchangeIndex,requiredExchangeIndex});
- }
+ const exchangeIndex=Number.isInteger(fresh.exchange_index)&&fresh.exchange_index>=0?fresh.exchange_index:null,autoFund=this.broker.env?.AUTO_TRADING_AUTO_FUND==='true';
  detail={...detail,exchangeIndex};
- const balance=await this.broker.balance(exchangeIndex),budget=near?(balance>=NEAR_TARGET_RULES.tradeDollars?NEAR_TARGET_RULES.tradeDollars:0):original?(balance>=this.rules.maxTradeDollars?this.rules.maxTradeDollars:0):Math.min(this.rules.maxTradeDollars,balance),quantity=sizeForBudget(ask,budget);if(!quantity)return await report('INSUFFICIENT_BALANCE','No contract fits available balance including estimated fees',{balanceDollars:balance,budgetDollars:budget});
+ if(autoFund&&exchangeIndex===null)return await report('EXCHANGE_INDEX_UNKNOWN','Cannot verify which exchange index needs funding');
+ const balance=await this.broker.balance(exchangeIndex),budget=near?(balance>=NEAR_TARGET_RULES.tradeDollars?NEAR_TARGET_RULES.tradeDollars:0):original?(balance>=this.rules.maxTradeDollars?this.rules.maxTradeDollars:0):Math.min(this.rules.maxTradeDollars,balance),quantity=sizeForBudget(ask,budget);
+ if(s.pendingExchangeFunding){
+  const pending=s.pendingExchangeFunding;
+  const verified=exchangeIndex===pending.exchangeIndex?balance:await this.broker.balance(pending.exchangeIndex);
+  if(!Number.isFinite(verified)||verified<pending.expectedBalance)return await report('EXCHANGE_FUNDING_PENDING','Waiting for the destination balance to reflect the transfer',pending);
+  s.pendingExchangeFunding=null;await this.save(s);
+ }
+ if(!quantity&&autoFund&&original){
+  const deficit=Math.ceil((this.rules.maxTradeDollars-balance)*10000-1e-8);
+  const transferId=this.uuid();
+  if(deficit>0){s.pendingExchangeFunding={exchangeIndex,expectedBalance:this.rules.maxTradeDollars,transferId};await this.save(s)}
+  const funded=deficit>0&&await this.broker.fundExchange(exchangeIndex,deficit,transferId);
+  if(!funded&&deficit>0){s.pendingExchangeFunding=null;await this.save(s)}
+  if(funded)return await report('EXCHANGE_FUNDED','Funding sent; next check must confirm balance and revalidate the entry',{fundedDollars:deficit/10000});
+ }
+ if(!quantity)return await report('INSUFFICIENT_BALANCE','No contract fits available balance including estimated fees',{balanceDollars:balance,budgetDollars:budget});
  const accountAtEntry=await this.broker.position(fresh.ticker);if(!Number.isFinite(accountAtEntry))throw Error('Account position unavailable');
  const now=this.clock(),target=near?null:selected.targetPrice,stop=near?null:selected.stopPrice;s.position={ticker:fresh.ticker,exchangeIndex,accountAtEntry,balanceAtEntry:{at:this.clock(),balanceDollars:balance,estimatedCostDollars:quantity*ask+fee(ask,quantity),budgetDollars:budget},side:selected.side,strategyId:near?NEAR_TARGET_RULES.strategyId:this.rules.strategyId,maxHoldMs:near?null:this.rules.maxHoldMs,entryConfirmation:near?null:selected.confirmation||null,nearTarget:near||null,target,stop,closeAt:close,createdAt:now,openedAt:null,entryLimit:ask,requested:quantity,entryOrder:null,exitOrders:[],remaining:0,exitTriggered:null};
  s.seen.push(key);await this.save(s);await this.submit(s,'entry',quantity,ask);await this.manage(s);await this.save(s);return await report(s.position?'MANAGING':'UNFILLED','Entry submitted and reconciled')
@@ -178,6 +188,18 @@ export class KalshiBroker{
  async request(method,path,body){let stage='credentials';try{if(method!=='GET'&&!['live','demo'].includes(this.mode))throw Error('Live orders disabled');const env=this.env;if(!env.KALSHI_API_KEY_ID||!env.KALSHI_PRIVATE_KEY)throw Error('Missing Kalshi credentials');stage='private-key decode';const timestamp=String(Date.now()),der=Uint8Array.from(atob(env.KALSHI_PRIVATE_KEY.replace(/-----[^-]+-----/g,'').replace(/\s/g,'')),x=>x.charCodeAt(0));stage='private-key import';const key=await crypto.subtle.importKey('pkcs8',der,{name:'RSA-PSS',hash:'SHA-256'},false,['sign']);stage='request signing';const sig=new Uint8Array(await crypto.subtle.sign({name:'RSA-PSS',saltLength:32},key,new TextEncoder().encode(timestamp+method+'/trade-api/v2'+path.split('?')[0])));stage='Kalshi fetch';const r=await this.fetcher((this.mode==='demo'?'https://external-api.demo.kalshi.co':'https://external-api.kalshi.com')+'/trade-api/v2'+path,{method,headers:{'KALSHI-ACCESS-KEY':env.KALSHI_API_KEY_ID,'KALSHI-ACCESS-TIMESTAMP':timestamp,'KALSHI-ACCESS-SIGNATURE':btoa(String.fromCharCode(...sig)),'content-type':'application/json'},body:body?JSON.stringify(body):undefined,signal:AbortSignal.timeout(8000)});stage='Kalshi response';if(!r.ok){let code;try{const d=await r.json();const candidate=d.code||d.error?.code;if(typeof candidate==='string'&&/^[a-zA-Z0-9_.-]{1,100}$/.test(candidate))code=candidate}catch{}const error=Error('Kalshi '+method+' HTTP '+r.status+(code?' ('+code+')':''));error.exchangeCode=code||null;error.httpStatus=r.status;throw error;}return await r.json()}catch(e){e.stage=stage;e.method=method;e.requestPath=path.split('?')[0];throw e}}
  async pages(path,field){let out=[],cursor='';for(let page=0;page<100;page++){const d=await this.request('GET',path+(path.includes('?')?'&':'?')+'limit=100'+(cursor?'&cursor='+encodeURIComponent(cursor):''));if(!Array.isArray(d[field]))throw Error('Missing exchange collection');out.push(...d[field]);if(!d.cursor)return out;cursor=d.cursor}throw Error('Pagination limit; refusing incomplete account data')}
  async balance(exchangeIndex=null){const scoped=Number.isInteger(exchangeIndex)&&exchangeIndex>=0;const d=await this.request('GET','/portfolio/balance'+(scoped?'?exchange_index='+exchangeIndex:''));const dollars=d.balance_dollars==null?num(d.balance)/100:num(d.balance_dollars);this.lastBalanceSnapshot={checkedAt:Date.now(),exchangeIndex:scoped?exchangeIndex:null,balanceDollars:dollars,reportedBalanceDollars:d.balance_dollars??null,portfolioValueDollars:d.portfolio_value==null?null:num(d.portfolio_value)/100,updatedTs:d.updated_ts??null,exchangeBalances:(d.balance_breakdown||[]).map(x=>({exchangeIndex:x.exchange_index,balanceDollars:x.balance}))};return dollars}
+ async fundExchange(destination,amount,id){
+  if(!Number.isSafeInteger(destination)||destination<0||!Number.isSafeInteger(amount)||amount<=0||amount>150000)throw Error('Invalid exchange funding request');
+  await this.balance();
+  const source=this.lastBalanceSnapshot.exchangeBalances.filter(x=>Number.isSafeInteger(x.exchangeIndex)&&x.exchangeIndex>=0&&x.exchangeIndex!==destination&&Number(x.balanceDollars)*10000+1e-8>=amount).sort((a,b)=>Number(b.balanceDollars)-Number(a.balanceDollars))[0];
+  if(!source)return false;
+  try{
+   await this.request('POST','/portfolio/intra_exchange_instance_transfer',{amount,client_transfer_id:id,source_exchange_shard:source.exchangeIndex,destination_exchange_shard:destination,source_subaccount:0,destination_subaccount:0});
+  }catch{
+   throw Error('Exchange funding request was not confirmed; verify transfer '+id+' in Kalshi before re-enabling');
+  }
+  return true;
+ }
  async market(ticker){const d=await this.request('GET','/markets/'+encodeURIComponent(ticker));if(d.market?.ticker!==ticker)throw Error('Market mismatch');return d.market}
  async position(ticker){const a=await this.pages('/portfolio/positions?ticker='+encodeURIComponent(ticker),'market_positions');return a.filter(x=>x.ticker===ticker).reduce((n,x)=>n+num(x.position_fp),0)}
  async resting(ticker){return this.pages('/portfolio/orders?ticker='+encodeURIComponent(ticker)+'&status=resting','orders')}
