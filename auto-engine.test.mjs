@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {AutoEngine,RULES,NEAR_TARGET_RULES,nearTargetSignal,qualifies,orderPayload,sizeForBudget,summarizeFills,ownerAuthorized,KalshiBroker} from './auto-engine.mjs';
+import {AutoEngine,ORIGINAL_SCALP_RULES,RULES,NEAR_TARGET_RULES,nearTargetSignal,qualifies,orderPayload,sizeForBudget,summarizeFills,ownerAuthorized,KalshiBroker} from './auto-engine.mjs';
 let time=1000000,ids=0;const signal={side:'YES',confidence:.90,entry:.5,targetPrice:.62,stopPrice:.42};
 class Broker{
  constructor(){this.mode='live';this.calls=[];this.orders=[];this.allFills=[];this.positionCount=0;this.ask=.5;this.bid=.49;this.close=time+300000;this.entryQty=null;this.exitQty=null;this.throwAfterAccept=false;this.manualPosition=0;this.openOrders=[]}
@@ -217,3 +217,24 @@ await test('existing three-minute positions retain their saved hold when new pol
 
 await test('existing two-minute positions retain their saved policy after switching to late90',async()=>{const {engine,b}=fixture();await engine.control('enable');await engine.tick({ticker:'T'},signal);const s=await engine.state();s.position.maxHoldMs=120000;s.position.strategyId='score90-under6-120s-v22';const opened=s.position.openedAt;await engine.save(s);time=opened+90000;await engine.tick({ticker:'T'},null);assert.equal(b.calls.length,1);assert.equal((await engine.state()).position.maxHoldMs,120000);time=opened+120000;await engine.tick({ticker:'T'},null);assert.equal((await engine.state()).position,null);assert.equal(b.calls.length,2)});
 
+
+
+await test('original scalp funds the market index then requires a fresh signal before submitting',async()=>{
+ const {engine,b}=fixture();
+ b.env={AUTO_TRADING_AUTO_FUND:'true'};
+ engine.rules=ORIGINAL_SCALP_RULES;
+ const market=b.market.bind(b);
+ b.market=async t=>({...await market(t),exchange_index:2});
+ let funded=false;
+ b.balance=async i=>i===2?(funded?15:0):98;
+ b.fundExchange=async (i,amount)=>{assert.equal(i,2);assert.equal(amount,150000);funded=true;return true};
+ await engine.control('enable');
+ const sc={...signal,confirmation:{ticker:'T',side:signal.side,bid:b.bid,ask:b.ask,passed:true,quoteCheckedAt:time}};
+ await engine.tick({ticker:'T'},sc);
+ assert.equal((await engine.status()).lastCheck.state,'EXCHANGE_FUNDED');
+ assert.equal(b.calls.length,0);
+ await engine.tick({ticker:'T'},null);
+ assert.equal(b.calls.length,0);
+ await engine.tick({ticker:'T'},sc);
+ assert.equal(b.calls[0].exchange_index,2);
+});
